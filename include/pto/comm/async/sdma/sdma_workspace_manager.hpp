@@ -161,6 +161,52 @@ public:
         return true;
     }
 
+    // Producers must be stopped before aborting the streams owned by this workspace.
+    aclError StopForOpRetry()
+    {
+        if (!inited_)
+            return ACL_ERROR_INVALID_PARAM;
+        stopped_ = false;
+        using AbortFn = aclError (*)(aclrtStream);
+        const auto abort = reinterpret_cast<AbortFn>(dlsym(RTLD_DEFAULT, "aclrtStreamAbort"));
+        if (abort == nullptr) {
+            PTO_HOST_LOG_ERROR("SDMA", "aclrtStreamAbort is unavailable");
+            return ACL_ERROR_FEATURE_UNSUPPORTED;
+        }
+        aclError first = ACL_SUCCESS;
+        for (size_t i = 0; i < streams_.size(); ++i) {
+            const aclError rc = abort(reinterpret_cast<aclrtStream>(streams_[i].stream_));
+            if (rc != ACL_SUCCESS) {
+                PTO_HOST_LOG_ERROR("SDMA", "opretry abort channel=" << i << " failed, ret=" << rc);
+                if (first == ACL_SUCCESS)
+                    first = rc;
+            }
+        }
+        stopped_ = first == ACL_SUCCESS;
+        return first;
+    }
+
+    // All participating owners must have stopped before any owner rewrites its workspace.
+    // The caller owns queryStream and keeps its context current throughout this call.
+    // On failure it must stop that stream before reclaiming the workspace.
+    bool PrepareForOpRetry(aclrtStream queryStream, int32_t timeoutMs)
+    {
+        if (!inited_ || !stopped_ || queryStream == nullptr || timeoutMs == 0)
+            return false;
+        stopped_ = false;
+        for (size_t i = 0; i < streams_.size(); ++i) {
+            if (!ReadStarsStreamInfo(streams_[i], static_cast<int32_t>(i), streams_[i].dev_id))
+                return false;
+        }
+        void* workspace = GetWorkspaceAddr();
+        if (!BindWorkspace(workspace))
+            return false;
+        if (!CopyOpResToDevice())
+            return false;
+        return ExecuteAicpuQuery(
+            queryStream, reinterpret_cast<uint64_t>(opResDevicePtr_), reinterpret_cast<uint64_t>(workspace), timeoutMs);
+    }
+
     void Finalize()
     {
         streamsDevicePtr_ = nullptr;
@@ -176,6 +222,7 @@ public:
         workspaceBytes_ = 0;
         CloseDynamicLibs();
         inited_ = false;
+        stopped_ = false;
     }
 
     void* GetWorkspaceAddr() const { return reinterpret_cast<void*>(opResInfo_.workspace_addr); }
@@ -183,6 +230,7 @@ public:
 
 private:
     uint8_t inited_{0};
+    bool stopped_{false};
     uint64_t workspaceBytes_{0}; // Available capacity during Init; required bytes after the execution query.
     detail::SdmaOpResInfo opResInfo_{};
     void* opResDevicePtr_{nullptr};
@@ -285,7 +333,12 @@ private:
             return false;
         }
         info.stream_ = reinterpret_cast<uint64_t>(stream);
+        return ReadStarsStreamInfo(info, channelIdx, dieId);
+    }
 
+    bool ReadStarsStreamInfo(detail::HostStreamInfo& info, int32_t channelIdx, int32_t dieId)
+    {
+        auto stream = reinterpret_cast<aclrtStream>(info.stream_);
         int32_t streamId = 0;
         if (const auto ret = aclrtStreamGetId(reinterpret_cast<aclrtStream>(stream), &streamId); ret != 0) {
             PTO_HOST_LOG_ERROR("SDMA", "aclrtStreamGetId channel " << channelIdx << " failed, ret=" << ret);
@@ -504,7 +557,8 @@ private:
         return queried && released;
     }
 
-    bool ExecuteAicpuQuery(aclrtStream aicpuStream, uint64_t streamsAddr, uint64_t workspaceAddr)
+    bool ExecuteAicpuQuery(
+        aclrtStream aicpuStream, uint64_t streamsAddr, uint64_t workspaceAddr, int32_t timeoutMs = -1)
     {
         TensorGuard inputGuard, outputGuard;
         std::vector<int64_t> inShape = {2};
@@ -539,10 +593,14 @@ private:
         bool ok = false;
         if (const auto ret = pAclnnExec_(aclnnWs, aclnnWsSize, executor, aicpuStream); ret != 0) {
             PTO_HOST_LOG_ERROR("SDMA", "aclnnShmemSdmaStarsQuery exec failed, ret=" << ret);
-        } else if (const auto ret = aclrtSynchronizeStream(aicpuStream); ret != 0) {
-            PTO_HOST_LOG_ERROR("SDMA", "aclrtSynchronizeStream (aicpu) failed, ret=" << ret);
         } else {
-            ok = true;
+            const auto waitRc = timeoutMs < 0 ? aclrtSynchronizeStream(aicpuStream) :
+                                                aclrtSynchronizeStreamWithTimeout(aicpuStream, timeoutMs);
+            if (waitRc == ACL_SUCCESS) {
+                ok = true;
+            } else {
+                PTO_HOST_LOG_ERROR("SDMA", "AICPU query wait failed, ret=" << waitRc);
+            }
         }
 
         inputGuard.Release();
