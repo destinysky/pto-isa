@@ -174,6 +174,7 @@ set(ALL_TESTCASES
     tpushpop_cv_nosplit
     tpushpop_vc_nosplit
     tpushpop_subtile
+    timg2col
     tmins
     tmaxs
     txors
@@ -221,6 +222,7 @@ set(ALL_TESTCASES
     tmul
     tmula
     tor
+    tmov_acc2vec
     tpartargmax
     tpartargmin
     tpartmin

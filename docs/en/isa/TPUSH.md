@@ -23,6 +23,8 @@ Push a producer tile into a `TPipe` FIFO for Cube-Vector communication.
 
 This page describes all `TPUSH` overloads for pushing data into a `TPipe` FIFO: TileData overloads with an explicit `TileSplitAxis`, an explicit subblock ID, or reversed parameters without `Split`, plus the GlobalData and `TConfig` overloads.
 
+On A5, A6, and A6R2 NPUs, `TPUSH` can also [commit a local slot](#local-slot-commit) reserved by `TALLOC`.
+
 ## Operation Semantics
 
 For the TileData flow:
@@ -40,6 +42,26 @@ For the GlobalData flow:
 
 For the `TConfig` overload `TPUSH<Pipe, TileProd, TConfig>(pipe, tile)`, the `TConfig` template parameter configures fixpipe conversion and layout. NPU backends apply it to their L0C→GM/UB path, while CPU_SIM writes the converted result to the host FIFO slot.
 
+### Local C2V accumulator unit flags
+
+On A5, A6, and A6R2, an ordinary `TPUSH<Pipe, AccTile, Split>` on the local C2V path of `DIR_C2V` or `DIR_BOTH` reserves a UB slot, writes it through FIXP, and signals data ready.
+
+By default, the transfer uses `STPhase::Unspecified`. Setting `EN_UNIT_FLAG = true` selects `STPhase::Final`. Enable it only when each push is the last transfer from the same L0C units that the producer marked ready with `AccPhase::Final`. The final transfer releases those L0C units. The consumer calls `TFREE` after its last read to release the UB slot. See [TMOV](TMOV.md) for the accumulator and store phases.
+
+- `TILE_NO_SPLIT` moves the accumulator to AIV0 in `SingleModeVec0`. On A5, set `IsNoSplit = true`. A6 and A6R2 support only `TILE_NO_SPLIT`.
+- On A5, `TILE_UP_DOWN` uses one `DualModeSplitM` transfer for both AIVs and signals readiness to both. Set `IsNoSplit = false`. With unit flags enabled, the accumulator must have statically full, even height (`AccTile::ValidRow == AccTile::Rows`) and 32-bit elements. Its valid width may be set at runtime.
+- With `EN_UNIT_FLAG = true`, `TILE_LEFT_RIGHT` is rejected at compile time for this path.
+
+With the `TConfig` overload, use `TConfig::Phase` to specify a phase. With a reserved local slot, specify the phase on the FIXP instruction that writes the slot. CPU_SIM models the FIFO transfer and leaves hardware unit flags unmodeled.
+
+### Local slot commit
+
+Local slot commits require manual mode. `TPUSH<Pipe, SlotTile, Split>(pipe, slot)` publishes a `Vec` slot on a `DIR_C2V` pipe or a `Mat` slot on a `DIR_V2C` pipe. After issuing the slot writes on `PIPE_FIX` for C2V or `PIPE_MTE3` for V2C, pass the view bound by `TALLOC` to `TPUSH`. Like a GM slot commit, this call always signals data ready, even if `setRecordStatus(false)` was used. It neither copies data nor advances the index again. See [TALLOC](TALLOC.md).
+
+Commit each reservation exactly once in FIFO order. In split C2V, the Cube commits once after issuing the writes for all participating AIVs. In split V2C, each participating AIV writes and commits its part once. In no-split mode, only AIV0 participates on the vector side.
+
+On the consumer side, `TPOP` and `TFREE` synchronize on `PIPE_V` for C2V and `PIPE_MTE1` for V2C. If a different pipeline reads the slot, synchronize it with both operations. For example, a C2V consumer that calls `TSTORE` directly on the UB view must synchronize `PIPE_V → PIPE_MTE3` after `TPOP` and `PIPE_MTE3 → PIPE_V` before `TFREE`.
+
 ### A6R2 MaxTrack (C2V Acc→UB)
 
 On A6R2, when `TConfig` embeds `MaxTrack` with `groupmax_en=true`, the same `TPUSH<Pipe, TileProd, TConfig>` overload also writes MaxTrack sideband tiles into the C2V UB FIFO:
@@ -50,6 +72,10 @@ On A6R2, when `TConfig` embeds `MaxTrack` with `groupmax_en=true`, the same `TPU
    - GroupMax into `C2V_GROUPMAX_BUF` when `groupmax_en`,
    - RowMax into `C2V_ROWMAX_BUF` when `groupmax_en && rowmax_en`.
 3. The matching consumer uses the A6R2 MaxTrack `TPOP` overloads (`vec`+`gMax`, or `vec`+`gMax`+`rMax`), then `TFREE`.
+
+GroupMax UB layout: the FIXP writes `[M, G]` values (`G = N / group_num` for NZ2ND) with each row padded to a 32-B multiple; pad lanes are zero. The gMax FIFO slot size is therefore `Rows * MaxTrackGMaxStorageCols<T>(G) * sizeof(T)` — for NZ2ND the group count is padded to whole 32-B rows, for NZ2DN the M extent is. `MaxTrackGMaxStorageCols<T>(groupsPerRow)` (`include/pto/common/fixpipe.hpp`) is the single source of this stride; `TPUSH` sizes slots with it and `TPOP` / A6R2 `TQUANT` static-assert against it. When `G * sizeof(T)` is already a 32-B multiple the padding is zero and the layout matches the plain aligned tile.
+
+Group size encoding: `set_fixp_max_cfg` packs `group_num` as `(GROUP_N + 1) * (groupmax8_en ? 8 : 16)`, so legal sizes are the multiples of 8 up to 64 and the multiples of 16 up to 128. `TPUSH` encodes this via `FixpGroupNumField` and rejects other sizes at compile/CPU-assert time. Note a raw `(group_num & 0xF) << 2` nibble is only correct for 8 and 16 — group 32 truncates to 0 and would silently program group 16.
 
 When `groupmax_en=false`, behavior matches the existing A5/A6 C2V Acc→UB path (vec only). Implementation lives in `include/pto/npu/a6r2/TPush.hpp`.
 
@@ -85,17 +111,40 @@ template <uint8_t FlagID, uint8_t DirType, uint32_t SlotSize, uint32_t SlotNum,
 struct TPipe;
 ```
 
+## Data FIFO release credits
+
+On A5, A6, and A6R2, the full `TPipe` declaration includes `SyncPeriod_` after `CtrlConfig`.
+
+```cpp
+template <uint8_t FlagID, uint8_t DirType, uint32_t SlotSize, uint32_t SlotNum,
+          uint32_t LocalSlotNum = 2, bool IsNoSplit = false, bool EN_UNIT_FLAG = false,
+          typename CtrlConfig = CtrlPipeConfig<CtrlMergeMode::OR,
+              IsNoSplit ? VecCubeRatio::V1C1_VEC0 : VecCubeRatio::V2C1_VECS>,
+          uint32_t SyncPeriod_ = 0>
+struct TPipe;
+```
+
+`SyncPeriod_` controls how many consumed slots a release credit represents. `0` selects the default, which is `SlotNum` at depths 1 and 2 and `SlotNum / 2` at higher depths. Explicit periods range from `1` to `SlotNum`. Set `1` to publish a credit each time a slot is released.
+
+With default synchronization, the first `SlotNum` reservations use empty slots. The producer waits for a release credit when it first wraps to slot 0, then once every `Pipe::SyncPeriod` reservations. The destructor waits for any outstanding credits from complete groups. An empty pipe has none. For example, after three entries at depth 2, the destructor waits for zero credits at period 2 and two credits at period 1.
+
+A partial final group posts no credit. Before reusing its storage or flags for a new pipe, synchronize with the consumer to ensure it has finished reading those slots.
+
+Control FIFOs accept only `SyncPeriod_ = 0` or `1`. Both settings release one credit per message.
+
 ## Scalar control FIFOs
 
 The A5 NPU `TPipe` control path supports V2C predicate reduction (`OR`/`AND`) and
 C2V scalar broadcast. `CtrlPipeConfig` selects the participating AIVs and
 independently enables forward and backward dependencies. The shared A6
 backend supports AIV0 only. Control FIFOs use per-message release credits.
-See [Scalar control FIFOs](../../../tests/npu/a5/src/st/testcase/tpushpop_ctrl/README.md) for the control-specific
+See [Scalar control FIFOs](../../../tests/npu/a5/src/st/testcase/tpushpop_ctrl/README_en.md) for the control-specific
 template parameters, storage layout, and lifetime contract. The data-tile
 constraints below continue to describe data FIFOs.
 
 ## Constraints
+
+For a [local slot commit](#local-slot-commit), pass a `Vec` view for C2V or a `Mat` view for V2C. The TileData producer constraints below apply when `TPUSH` transfers the payload.
 
 - **TileData producer**:
     - `TileProd::Loc` must be `TileType::Acc`, `TileType::Vec`, or `TileType::Ctrl`.
@@ -129,7 +178,7 @@ constraints below continue to describe data FIFOs.
     - Construct `TPipe` with `TPipe(gm, C2V_CONSUMER_BUF, V2C_CONSUMER_BUF, C2V_GROUPMAX_BUF, C2V_ROWMAX_BUF)`.
     - `groupmax_en` / `rowmax_en` are effective only when `LayoutMode` is `NZ2ND` or `NZ2DN`.
     - Result dtype after `FixpipeConsDType` must be `float`, `half`, or `bfloat16_t`.
-    - `TileProd::Cols` must be a multiple of `group_num`; GroupMax row bytes must be 32B-aligned.
+    - `TileProd::Cols` must be a multiple of `group_num`; `group_num` must be a multiple of 8 (<= 64) or of 16 (<= 128) — the FIXP `GROUP_N`/`groupmax8_en` field range. GroupMax rows are 32-B-padded (with zeros) by the FIXP itself, so no user-side row alignment is required; slot sizing uses `MaxTrackGMaxStorageCols<T>(groups_per_row)`.
     - When `rowmax_en=1`, or when `groupmax_en=1` and `NZ2DN`: `srcTile` `validRow` must be `<= 128`.
     - When `groupmax_en=1` and `NZ2ND`: `N / group_num` must be `<= 16`.
     - `groupmax_en=true, rowmax_en=false` → outputs vec + gMax; `groupmax_en=true, rowmax_en=true` → vec + gMax + rMax.

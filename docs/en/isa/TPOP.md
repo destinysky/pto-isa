@@ -106,7 +106,7 @@ The A5 NPU `TPipe` control path supports V2C predicate reduction (`OR`/`AND`) an
 C2V scalar broadcast. `CtrlPipeConfig` selects the participating AIVs and
 independently enables forward and backward dependencies. The shared A6
 backend supports AIV0 only. Control FIFOs use per-message release credits.
-See [Scalar control FIFOs](../../../tests/npu/a5/src/st/testcase/tpushpop_ctrl/README.md) for the control-specific
+See [Scalar control FIFOs](../../../tests/npu/a5/src/st/testcase/tpushpop_ctrl/README_en.md) for the control-specific
 template parameters, storage layout, and lifetime contract. The data-tile
 constraints below continue to describe data FIFOs.
 
@@ -132,8 +132,8 @@ constraints below continue to describe data FIFOs.
     - `TPOP(pipe, vecTile, gMaxTile, rMaxTile)` matches producer `groupmax_en=true, rowmax_en=true`.
     - Producer MaxTrack requires `LayoutMode::NZ2ND` or `LayoutMode::NZ2DN`; `vecTile` must have no fractal (NZ2ND RowMajor or NZ2DN ColMajor).
     - Dtype must be `float`, `half`, or `bfloat16_t`; `vec` / `gMax` / `rMax` dtypes must match.
-    - Consumer tiles must match MaxTrack push shapes: NZ2ND/NZ2DN fixpipe vec; GroupMax ValidRow/ValidCol `DYNAMIC` (NZ2ND `[srcValidRow, srcValidCol/group_num]`, NZ2DN transposed); RowMax `[1, ceil32B(ProdM)]` with `DYNAMIC` validCol. `TPOP` takes `TConfig` (provides `group_num`) and sets gMax/rMax valid shapes from `popTile` + `TConfig::group_num`.
-    - After pop, call `TFREE` as on the ordinary TileData path.
+    - Consumer tiles must match MaxTrack push shapes: NZ2ND/NZ2DN fixpipe vec; GroupMax ValidRow/ValidCol `DYNAMIC` with storage `Cols == MaxTrackGMaxStorageCols<T>(groups_per_row)` (NZ2ND `[srcValidRow, srcValidCol/group_num]` with the group count 32-B-padded, NZ2DN transposed with the M extent padded); RowMax `[1, ceil32B(ProdM)]` with `DYNAMIC` validCol. `TPOP` takes `TConfig` (provides `group_num`) and sets gMax/rMax valid shapes from `popTile` + `TConfig::group_num`; the gMax pad lanes past the valid groups are zero and may be stored/checked as-is.
+    - After pop, call `TFREE` as on the ordinary TileData path. The popped `gMaxTile` can feed the A6R2 `TQUANT` MaxTrack overload directly (see [TQUANT](TQUANT.md)).
 - **NPU synchronization**:
     - Data-ready wait is performed for each `TPOP`.
     - Free-space notifications are sparse and controlled by `Pipe::SyncPeriod`.

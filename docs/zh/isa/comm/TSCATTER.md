@@ -41,7 +41,7 @@ tscatter %group, %src : (!pto.group<...>, !pto.memref<...>)
 
 - `engine`：
     - `CollEngine::AIV`（默认）
-    - `CollEngine::CCU`（Ascend950，仅 NPU_ARCH 3510）
+    - `CollEngine::CCU`（Ascend950 硬件，NPU_ARCH 3510；CPU_SIM 也支持）
 
 ## C++ 内建接口
 
@@ -61,13 +61,21 @@ PTO_INST RecordEvent TSCATTER(ParallelGroupType &parallelGroup, GlobalSrcData &s
                               TileData &pingTile, TileData &pongTile, Args&... args);
 ```
 
-当 `engine == CollEngine::CCU` 时，可变参数的第一个参数必须是包含 CKE slot 虚拟地址和 gate mask 的 `CcuTriggerContext`。AIV kernel 触发 CKE gate，实际的 scatter 数据路径在 CCU 引擎上执行。
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent TSCATTER(
+    ParallelGroup<Gm>& output, ParallelGroup<Gm>& input, CcuExecContext& ctx, Events&... events);
+```
+
+A5 异步重载使用 `<CollEngine::CCU>` 和 `CcuExecContext`，Host 注册 `ccu::CcuScatterKernel<Root>`。输入组按 rank 排列 root 上的源切片。带 Tile 的重载将 `CcuTriggerContext` 作为首个可变参数。见 [A5 CCU 用法](TREDUCE.md#a5-ccu)。
 
 ## 约束
 
 - **CPU_SIM引擎支持**：
     - CPU实现支持 `CollEngine::AIV`。
-    - CPU_SIM 没有可用的 `CollEngine::CCU` 功能路径，其 deferred-fail 重载会在编译期拒绝不支持的 CCU 调用；CCU 路径应使用 A5 NPU 后端。
+    - `CollEngine::CCU` 支持两种缓冲重载。`HostManaged` 模式下，根节点使用预填充的源缓冲区；`AivStored` 模式下，根节点先将暂存 Tile（或 ping Tile）写入 `srcGlobalData`，再执行 scatter。非根节点只需提供可写的目标缓冲区。详见 [CPU_SIM 指南](../../coding/cpu_sim.md)。
 - **类型约束**：
     - `ParallelGroup::value_type::RawDType` 必须等于 `GlobalSrcData::RawDType`。
     - `TileData::DType` 必须等于 `GlobalSrcData::RawDType`。
@@ -82,8 +90,6 @@ PTO_INST RecordEvent TSCATTER(ParallelGroupType &parallelGroup, GlobalSrcData &s
 - **分块模式约束**（每 rank 数据超出单个 UB Tile 时）：
     - 若 `TileData` 具有静态 `ValidRow`，则每个 rank 目标数据的 `GetShape(DIM_3)` 必须能被 `ValidRow` 整除。如需支持不足一行的情况，请使用 `DYNAMIC` ValidRow 的 Tile。
     - 若 `TileData` 具有静态 `ValidCol`，则 `GetShape(DIM_4)` 必须能被 `ValidCol` 整除。如需支持不足一列的情况，请使用 `DYNAMIC` ValidCol 的 Tile。
-
-> **CCU 路径**：与 AIV 路径（仅根节点调用 `TSCATTER`）不同，CCU 路径要求所有 rank 通过宿主侧 `HcclCcuKernelRegister` / `HcclCcuKernelLaunch` 注册并启动 CCU kernel。完整示例参见 `tests/npu/a5/comm/st/testcase/tscatter_ccu/`。
 
 ## 示例
 

@@ -22,30 +22,13 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <vector>
 #include <acl/acl.h>
 
-#include "../../comm_mpi.h"
+#include "../../rdma_test_config.hpp"
 #include "pto/comm/async/rdma/backends/in_die/in_die_types.hpp"
 #include "pto/comm/async/rdma/backends/in_die/in_die_device.hpp"
 
 namespace pto::comm::rdma::test {
 
 constexpr auto kCompletionKind = CompletionKind::RDMA_IN_DIE_CQE;
-
-inline bool ReadLocalRoceOverride(int rank, int ranks, std::string& localIp)
-{
-    const char* env = std::getenv("PTO_ROCE_IPS");
-    const std::string value = env == nullptr ? "" : env;
-    if (value.empty()) {
-        return true;
-    }
-    std::istringstream list(value);
-    int count = 0;
-    for (std::string ip; std::getline(list, ip, ','); ++count) {
-        if (count == rank) {
-            localIp = ip;
-        }
-    }
-    return count == ranks && value.back() != ',' && !localIp.empty();
-}
 
 struct BackendBootstrap {
     uint32_t phyId{0};
@@ -60,7 +43,7 @@ struct BackendBootstrap {
         std::string ips = env == nullptr ? "" : env;
         if (ips.empty()) {
             int32_t physical = -1;
-            rdev local{};
+            pto::comm::rdma::in_die::rdev local{};
             bool found = aclrtGetPhyDevIdByLogicDevId(device, &physical) == ACL_SUCCESS && physical >= 0;
             local.phyId = static_cast<uint32_t>(physical);
             auto* provider = found ? in_die::AcquireDevice(local) : nullptr;

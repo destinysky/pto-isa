@@ -12,7 +12,6 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
 ## 简介
 
 将当前NPU的数据广播到并行组中所有rank。调用方NPU为根节点，其数据将被复制到所有其他NPU。
@@ -33,7 +32,7 @@ $$ \mathrm{dst}^{(k)}_{i,j} = \mathrm{src}^{(\text{root})}_{i,j} \quad \forall k
 
 - `engine`：
     - `CollEngine::AIV`（默认）
-    - `CollEngine::CCU`（Ascend 950PR/Ascend 950DT，仅NPU_ARCH 3510）
+    - `CollEngine::CCU`（Ascend 950PR/Ascend 950DT 硬件，NPU_ARCH 3510；CPU_SIM 也支持）
 
 ## C++内建接口
 
@@ -53,9 +52,19 @@ PTO_INST RecordEvent TBROADCAST(ParallelGroupType &parallelGroup, GlobalSrcData 
                                 TileData &pingTile, TileData &pongTile, Args&... args);
 ```
 
-当 `engine == CollEngine::CCU` 时，可变参数的第一个参数必须是包含CKE slot虚拟地址和gate mask的 `CcuTriggerContext`。AIV kernel触发CKE gate，实际的广播数据路径在CCU引擎上执行。
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent TBROADCAST(
+    ParallelGroup<Gm>& output, ParallelGroup<Gm>& input, CcuExecContext& ctx, Events&... events);
+```
+
+A5 异步重载使用 `<CollEngine::CCU>` 和 `CcuExecContext`，Host 注册 `ccu::CcuBroadcastKernel<Root>`。带 Tile 的重载将 `CcuTriggerContext` 作为首个可变参数。见 [A5 CCU 用法](TREDUCE.md#a5-ccu)。
 
 ## 约束
+
+- **CPU_SIM 引擎支持**：`CollEngine::CCU` 支持两种缓冲重载。`HostManaged` 模式下，根节点使用预填充的源缓冲区；`AivStored` 模式下，根节点先将暂存 Tile（或 ping Tile）写入 `srcGlobalData`，再执行广播。非根节点只需提供可写的目标缓冲区。详见 [CPU_SIM 指南](../../coding/cpu_sim.md)。
 
 - **类型约束**：
     - `ParallelGroup::value_type::RawDType` 必须等于 `GlobalSrcData::RawDType`。
@@ -70,8 +79,6 @@ PTO_INST RecordEvent TBROADCAST(ParallelGroupType &parallelGroup, GlobalSrcData 
 - **分块模式约束**（数据超出单个UB Tile时）：
     - 若 `TileData` 具有静态 `ValidRow`，则 `GetShape(DIM_3)` 必须能被 `ValidRow` 整除。如需支持不足一行的情况，请使用 `DYNAMIC` ValidRow的Tile。
     - 若 `TileData` 具有静态 `ValidCol`，则 `GetShape(DIM_4)` 必须能被 `ValidCol` 整除。如需支持不足一列的情况，请使用 `DYNAMIC` ValidCol的Tile。
-
-> **CCU路径**：与AIV路径（仅根节点调用 `TBROADCAST`）不同，CCU路径要求所有rank通过宿主侧 `HcclCcuKernelRegister` / `HcclCcuKernelLaunch` 注册并启动CCU kernel。完整示例参见 `tests/npu/a5/comm/st/testcase/tbroadcast_ccu/`。
 
 ## 示例
 

@@ -12,7 +12,6 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
 ## 简介
 
 远程读操作：将远端NPU的数据读取到本地内存。数据通过UB Tile作为中间暂存缓冲区进行传输。
@@ -48,6 +47,15 @@ template <typename GlobalDstData, typename GlobalSrcData, typename TileData, typ
 PTO_INST RecordEvent TGET(GlobalDstData &dstGlobalData, GlobalSrcData &srcGlobalData,
                           TileData &pingTile, TileData &pongTile, WaitEvents&... events);
 ```
+
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST RecordEvent TGET(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+A5 上用 `TGET<CollEngine::CCU>` 将 `peer` 的 `src` 读到本卡 `dst`，完成后返回，失败时触发设备错误。见 [CCU 传输要求](TPUT_ASYNC.md#ccu)。
 
 ## 约束
 

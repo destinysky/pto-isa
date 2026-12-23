@@ -207,7 +207,7 @@ Windows 特定选项（如需要）：
 
 **GoogleTest（单元测试所需）：**
 
-下载 [GoogleTest 1.14.0](https://gitcode.com/cann-src-third-party/googletest/releases/download/v1.14.0/googletest-1.14.0.tar.gz) 并安装：
+下载 [GoogleTest 1.14.0](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz) 并安装：
 
 ```bash
 tar -xf googletest-1.14.0.tar.gz
@@ -237,6 +237,8 @@ sudo make install
 
 - Ascend NPU 驱动和固件（用于硬件执行）
 - CANN toolkit >= 8.5.0
+
+> **芯片型号与 SoC 代号对应：** Ascend 910B 对应 A2，Ascend 910C 对应 A3，Ascend 950 对应 A5。若 `npu-smi info` 无法明确识别 910C，可在 [CANN 下载页面](https://www.hiascend.com/cann/download) 按页面提供的机器型号确认方式确认型号，再选择对应的 Toolkit / Ops 安装包。
 
 > **重要提示：** 请确保在安装完 CANN toolkit 后，执行以下命令设置环境变量：
 >
@@ -273,7 +275,7 @@ sudo make install
 
 **步骤 2：安装 CANN Toolkit**
 
-从 [CANN 下载页面](https://www.hiascend.com/developer/download/community/result?module=cann) 下载相应的 `Ascend-cann-toolkit_${cann_version}_linux-${arch}.run` 安装包。
+从 [CANN 下载页面](https://www.hiascend.com/cann/download) 下载相应的 `Ascend-cann-toolkit_${cann_version}_linux-${arch}.run` 安装包。
 
 要求版本：CANN >= 8.5.0
 

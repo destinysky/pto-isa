@@ -33,7 +33,7 @@ where $N$ is the number of ranks and `root` is the calling NPU.
 
 - `engine`:
     - `CollEngine::AIV` (default)
-    - `CollEngine::CCU` (Ascend950, NPU_ARCH 3510 only)
+    - `CollEngine::CCU` (Ascend950 hardware, NPU_ARCH 3510; also supported in CPU_SIM)
 
 ## C++ Intrinsic
 
@@ -53,9 +53,19 @@ PTO_INST RecordEvent TBROADCAST(ParallelGroupType &parallelGroup, GlobalSrcData 
                                 TileData &pingTile, TileData &pongTile, Args&... args);
 ```
 
-When `engine == CollEngine::CCU`, the first variadic argument must be a `CcuTriggerContext` containing the CKE slot VA and gate mask. The AIV kernel triggers the CKE gate; the actual broadcast data path runs on the CCU engine.
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent TBROADCAST(
+    ParallelGroup<Gm>& output, ParallelGroup<Gm>& input, CcuExecContext& ctx, Events&... events);
+```
+
+Use `<CollEngine::CCU>` with `CcuExecContext` for the asynchronous A5 overload. Register `ccu::CcuBroadcastKernel<Root>` on the host. Tile overloads take `CcuTriggerContext` as the first variadic argument. See [A5 CCU setup](TREDUCE.md#a5-ccu).
 
 ## Constraints
+
+- **CPU_SIM engine support**: `CollEngine::CCU` supports both buffering overloads. In `HostManaged` mode the root uses the pre-filled source buffer; in `AivStored` mode the root writes its staging tile (or ping tile) to `srcGlobalData` before broadcasting. Non-root ranks need only provide writable destination buffers. See the [CPU_SIM guide](../../coding/cpu_sim.md).
 
 - **Type constraints**:
     - `ParallelGroup::value_type::RawDType` must equal `GlobalSrcData::RawDType`.
@@ -70,8 +80,6 @@ When `engine == CollEngine::CCU`, the first variadic argument must be a `CcuTrig
 - **Chunked mode constraints** (when data exceeds a single UB tile):
     - If `TileData` has static `ValidRow`, `GetShape(DIM_3)` must be divisible by `ValidRow`. Use a Tile with `DYNAMIC` ValidRow for partial row support.
     - If `TileData` has static `ValidCol`, `GetShape(DIM_4)` must be divisible by `ValidCol`. Use a Tile with `DYNAMIC` ValidCol for partial column support.
-
-> **CCU path**: Unlike the AIV path where only root calls `TBROADCAST`, the CCU path requires all ranks to register and launch the CCU kernel via host-side `HcclCcuKernelRegister` / `HcclCcuKernelLaunch`. See `tests/npu/a5/comm/st/testcase/tbroadcast_ccu/` for a complete example.
 
 ## Examples
 

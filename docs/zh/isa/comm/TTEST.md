@@ -12,7 +12,6 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
 ## 简介
 
 非阻塞检测信号是否满足比较条件。满足则返回 `true`，否则返回 `false`。适用于基于轮询的同步（含超时）或与其他工作交错执行的场景。
@@ -41,6 +40,15 @@ $$\mathrm{result} = \bigwedge_{d_0, d_1, d_2, d_3, d_4} (\mathrm{signal}_{d_0, d
 template <typename GlobalSignalData, typename... WaitEvents>
 PTO_INST bool TTEST(GlobalSignalData &signalData, int32_t cmpValue, WaitCmp cmp, WaitEvents&... events);
 ```
+
+### CCU
+
+```cpp
+template <CollEngine Engine, typename... Events>
+PTO_INST bool TTEST(Signal& signal, int32_t value, WaitCmp cmp, CcuExecContext& ctx, Events&... events);
+```
+
+A5 上用 `TTEST<CollEngine::CCU>` 采样一次本卡 [信号槽](TNOTIFY.md#ccu) 并返回比较结果，支持 `WaitCmp::EQ` 和 `WaitCmp::NE`。采样失败时触发设备错误。
 
 ## 约束
 

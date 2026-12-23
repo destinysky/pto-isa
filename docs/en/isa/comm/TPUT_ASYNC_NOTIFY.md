@@ -64,6 +64,17 @@ the global tensors.
 waits for the events before starting the payload transfer. `AsyncEvent` provides `Wait(session)` instead of a
 zero-argument `Wait()`, so it cannot be passed as an `events` argument and must be waited explicitly with its session.
 
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST CcuEvent TPUT_ASYNC_NOTIFY(
+    Dst& dst, Src& src, Signal& signal, int32_t value, NotifyOp op, CcuExecContext& ctx,
+    uint32_t peer, Events&... events);
+```
+
+On A5, `TPUT_ASYNC_NOTIFY<CollEngine::CCU>` uses the same [transfer requirements](TPUT_ASYNC.md#ccu) as Put. Pass `NotifyOp::Set` and a separate [signal slot](TNOTIFY.md#ccu) on the same peer. The receiver can read `dst` after the signal changes. Reuse `dst` after the receiver finishes reading it.
+
 ## Parameters
 
 | Parameter | Description |
@@ -167,7 +178,8 @@ signal ordering. Increasing `queue_num` does not stripe that notify payload acro
 #ifdef PTO_URMA_SUPPORTED
 template <DmaEngine engine>
 PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
-                                    AsyncSession &session);
+                                    AsyncSession &session,
+                                    uint32_t syncId = 0U);
 #endif
 ```
 
@@ -175,9 +187,9 @@ PTO_INTERNAL bool BuildAsyncSession(__gm__ uint8_t *workspace,
 |---|---|
 | `workspace` | GM pointer allocated by the caller and initialized by the host-side `UrmaWorkspaceManager`. |
 | `session` | Output `AsyncSession`. |
+| `syncId` | Event ID from 0 to 7. Reserve it for S ↔ MTE3 when using MTE3. |
 
-URMA does not require `scratchTile` and requires CANN Toolkit >= 9.1.0. The session does not bind a destination rank;
-the intrinsic selects it through `peer`.
+URMA requires CANN Toolkit >= 9.1.0. The `peer` argument selects the destination rank.
 
 ### RDMA Construction (NPU_ARCH 2201 and 3510 only)
 
@@ -217,6 +229,8 @@ if (comm::BuildAsyncSession<comm::DmaEngine::RDMA>(
 
 ### scratchTile
 
+URMA can use an optional UB/Vec tile of at least 64 bytes to stage WQEs for MTE3. See [TPUT_ASYNC](TPUT_ASYNC.md) for the builder overload.
+
 `scratchTile` is temporary UB workspace used by SDMA and RDMA sessions. A2/A3 SDMA and RDMA use it for control data;
 Ascend 950 SDMA also uses it to stage payload chunks. It must be a `pto::Tile` in UB/Vec memory and remain valid until
 the associated events have completed.
@@ -237,7 +251,7 @@ the associated events have completed.
 - The payload destination range must not overlap `dstSignalData`.
 - For URMA and RDMA, the payload destination and signal must belong to the same target peer. The complete local
   payload, remote payload, and remote signal ranges must lie in memory regions registered during host initialization.
-- A URMA payload has no per-call size cap: a payload larger than 256 MB (the single-WQE transfer limit) is automatically split into multiple WQEs by the implementation, transparently to the caller, and the signal is still guaranteed to complete after all payload chunks. One RDMA payload must not exceed `0x7fffffff` bytes.
+- URMA returns a failed event if a request requires more SQ or CQ slots than the target queue can hold. URMA updates the signal only after all data has been transferred. One RDMA payload must not exceed `0x7fffffff` bytes.
 - The SDMA workspace must be initialized by the host-side `SdmaWorkspaceManager`. The URMA workspace must be
   initialized by the host-side `UrmaWorkspaceManager`.
 - The symmetric data buffer passed to `UrmaWorkspaceManager::Init()` must be device memory that HCCL can register;

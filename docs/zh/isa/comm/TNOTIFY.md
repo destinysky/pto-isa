@@ -12,7 +12,6 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
 ## 简介
 
 向远端NPU发送标志通知。用于NPU之间的轻量级同步，无需传输大量数据。
@@ -35,6 +34,15 @@ $$\mathrm{signal}^{\mathrm{remote}} \mathrel{+}= \mathrm{value} \quad (\text{原
 template <typename GlobalSignalData, typename... WaitEvents>
 PTO_INST void TNOTIFY(GlobalSignalData &dstSignalData, int32_t value, NotifyOp op, WaitEvents&... events);
 ```
+
+### CCU
+
+```cpp
+template <CollEngine Engine, typename... Events>
+PTO_INST void TNOTIFY(Signal& signal, int32_t value, NotifyOp op, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+A5 上用 `TNOTIFY<CollEngine::CCU>` 写入 `peer` 的信号并等待写入完成。传 `NotifyOp::Set`，写本卡时传本卡 rank。使用独立、已注册且按 8 字节对齐的 HBM 槽，低 32 位保存信号，高 32 位为零。
 
 ## 约束
 

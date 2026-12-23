@@ -10,8 +10,24 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #ifndef _PTO_INCLUDE_NPU_TYPE_H_
 #define _PTO_INCLUDE_NPU_TYPE_H_
+
+#include <pto/cpu/target_config.hpp>
+#if defined(PTO_CPU_SIM_TARGET_LINX)
+#include <pto/cpu/linx/type.hpp>
+#else
 #include <cstdint>
-#if !defined(__CPU_SIM) && !defined(__COSTMODEL)
+// A native Host RDMA translation unit uses real CANN and only tensor metadata.
+#if defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED) && !defined(__CCE__) && !defined(__DAV__) && \
+    !defined(__CCE_AICORE__) && !defined(__CCE_KT_TEST__) && !defined(__CPU_SIM) && !defined(__COSTMODEL)
+#define PTO_RDMA_NATIVE_HOST 1
+#ifndef __gm__
+#define __gm__
+#endif
+#ifndef __ubuf__
+#define __ubuf__
+#endif
+#endif
+#if !defined(__CPU_SIM) && !defined(__COSTMODEL) && !defined(PTO_RDMA_NATIVE_HOST)
 #define AICORE [aicore]
 #else
 #define AICORE
@@ -22,6 +38,15 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define PTO_INST AICORE PTO_INLINE __attribute__((visibility("default")))
 // for pto internal implementation
 #define PTO_INTERNAL AICORE PTO_INLINE
+
+// Marker for __ccu__ fusion entry functions (must appear first on the function declaration).
+#if defined(PTO_CCU_EXTRACTING)
+#define __ccu__ [[clang::annotate("pto_ccu")]] __aicore__
+#elif !defined(__CPU_SIM) && !defined(__COSTMODEL)
+#define __ccu__                                                                              \
+    static_assert(false, "__ccu__ requires CCU fusion preprocessing (set PTO_AUTO_CCU=ON)"); \
+    __aicore__
+#endif
 
 #if defined(__CPU_SIM) || defined(__COSTMODEL)
 #define OP_NAME(Name)
@@ -64,7 +89,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define PTO_DETAIL_GET_MACRO(_1, _2, NAME, ...) NAME
 #define PTO_STATIC_ASSERT(...) PTO_DETAIL_GET_MACRO(__VA_ARGS__, PTO_STATIC_ASSERT_2, PTO_STATIC_ASSERT_1)(__VA_ARGS__)
 
-#if defined(__CPU_SIM) || defined(__COSTMODEL)
+#if defined(__CPU_SIM) || defined(__COSTMODEL) || defined(PTO_RDMA_NATIVE_HOST)
 #include <cstdio>
 #include <cstdlib>
 
@@ -180,15 +205,17 @@ enum class Layout {
     HIF4_SCALE_ND,
     HIF4_SCALE_DN,
     NC1HWC0,
+    NC1HW1HW0C0, // [N, C1, HW/16, 16, C0]
     GNC1HWC0,
     NCHW,
     GNCHW,
     NHWC,
     NDC1HWC0,
+    NDC1HW1HW0C0, // [N, D, C1, HW/16, 16, C0]
     NCDHW,
-    FRACTAL_Z,
+    FRACTAL_Z, // [C1HW, N/16, 16, C0]
     FRACTAL_Z_S16S8,
-    FRACTAL_Z_3D,
+    FRACTAL_Z_3D, // [DC1HW, N/16, 16, C0]
     MAX,
 };
 
@@ -222,6 +249,18 @@ enum class MxQuantAlg {
     OcpMxFp4E2M1 = 2, // QuantType::MXFP4_E2M1 + QuantScaleAlg::OCP
     NvMxFp4E2M1 = 3,  // QuantType::MXFP4_E2M1 + QuantScaleAlg::NV
     Hif4 = 4,         // HiFloat4 (BF16 -> FP4 e1m2)
+};
+
+// Source of the MX group max (stage-1 abs+group-max) for TQUANT.
+//   Compute  — TQUANT reduces the group max itself (default 5-tile path).
+//   FixpGMax — A6R2 only: the group max was already produced by the FIXP unit
+//              (TPUSH MaxTrack) and popped via TPOP(pipe, vec, gMax). TQUANT
+//              skips stage 1 and runs stages 2-3 on the popped tiles.
+// Used as an explicit template argument on the A6R2 TQUANT overload so it
+// never participates in overload resolution unless requested.
+enum class MxMaxSource {
+    Compute = 0,
+    FixpGMax = 1,
 };
 
 enum class VecStoreMode {
@@ -513,5 +552,7 @@ typedef _Float16 bfloat16_t;
 typedef _Float16 bfloat16_t;
 #endif
 #endif
+
+#endif // defined(PTO_CPU_SIM_TARGET_LINX)
 
 #endif

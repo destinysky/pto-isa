@@ -560,6 +560,13 @@ __tf__ PTO_INTERNAL void TExtractAccToVec(
     static_assert(
         mode == AccToVecMode::SingleModeVec0, "A6 L0C2UB TEXTRACT only supports AccToVecMode::SingleModeVec0.");
 #endif
+    if constexpr (mode == AccToVecMode::DualModeSplitM || mode == AccToVecMode::DualModeSplitN) {
+        static_assert(quantPre == QuantMode_t::NoQuant, "TExtract L0C->UB: Quant is not support in dual Dst Mode.");
+        static_assert(reluMode == ReluPreMode::NoRelu, "TExtract L0C->UB: ReluPre is not support in dual Dst Mode.");
+        static_assert(
+            !(!DstTileData::isRowMajor && DstTileData::SFractal == SLayout::NoneBox),
+            "TExtract L0C->UB: NZ2DN is not support in dual Dst Mode.");
+    }
     constexpr int32_t c0Size = BLOCK_BYTE_SIZE / sizeof(dstType);
     constexpr bool subBlockId = (mode == AccToVecMode::SingleModeVec1);
     constexpr uint8_t dualDstCtl = GetDualDstCtl<DstTileData, SrcTileData, mode, quantPre>();
@@ -682,7 +689,7 @@ __tf__ PTO_INTERNAL void TExtractAccToVec(
     uint32_t srcOffset = SrcTileData::Rows * ACC_C0_SIZE * (indexCol / ACC_C0_SIZE) +
                          (indexRow * ACC_C0_SIZE + (indexCol % ACC_C0_SIZE));
 
-    validCol = (validCol + c0Size - 1) / c0Size * c0Size;
+    validRow = (validRow + c0Size - 1) / c0Size * c0Size;
     __cc__ srcType* srcData = (__cc__ srcType*)__cce_get_tile_ptr(src) + srcOffset;
     pto_copy_matrix_cc_to_ub(
         dstAddr, srcData, 0, validCol, validRow, dstStride, srcStride, 0, subBlockId, 0, 0, quantPre,
@@ -855,10 +862,11 @@ PTO_INTERNAL void TExtractToAConvUnaligned(
     SetRepeat<SetFmatrixMode::FMATRIX_A_AUTO>(0, 1, 0, DstTileData::Rows / FRACTAL_NZ_ROW, 0);
     SetPadding<SetFmatrixMode::FMATRIX_A_AUTO, typename DstTileData::DType>(typename DstTileData::DType{0});
 
-    const auto alignedRow = CeilDivision(dst.GetValidRow(), FRACTAL_NZ_ROW) * FRACTAL_NZ_ROW;
-    const auto alignedCol = CeilDivision(dst.GetValidCol(), c0Size) * c0Size;
-    const auto stepM = isTranspose ? alignedCol : alignedRow;
-    const auto stepK = isTranspose ? alignedRow : alignedCol;
+    const auto validRow = dst.GetValidRow();
+    const auto validCol = dst.GetValidCol();
+
+    const auto stepM = isTranspose ? validCol : validRow;
+    const auto stepK = isTranspose ? validRow : validCol;
     const auto srcCol = src.GetShape(1) * src.GetShape(4);
     TImg2colToA<DstTileData, SrcTileData, SetFmatrixMode::FMATRIX_A_AUTO>(
         dst.data(), src.data(), stepM, stepK, indexRow, indexCol, 1, 1, 1, 1, 1, 1, isTranspose, srcCol);

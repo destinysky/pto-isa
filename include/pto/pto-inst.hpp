@@ -13,6 +13,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <pto/cpu/target_config.hpp>
 
+#if defined(PTO_CPU_SIM_TARGET_LINX)
+#include <pto/cpu/linx/pto_instr.hpp>
+#else
 #include <pto/common/type.hpp>
 #include <pto/common/kernel_meta.hpp>
 #if defined(__CPU_SIM)
@@ -20,7 +23,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #elif defined(__COSTMODEL)
 #include "pto/costmodel/runtime_stub.hpp"
 #endif
+#ifndef PTO_RDMA_NATIVE_HOST
 #include <pto/common/memory.hpp>
+#endif
 
 #if defined(__CPU_SIM) || defined(__CCE_AICORE__) || defined(__COSTMODEL)
 #include <pto/common/arch_macro.hpp>
@@ -30,6 +35,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "pto/costmodel/pto_instr.hpp"
 #else
 #include "pto/common/pto_instr.hpp"
+#endif
 #endif
 #endif
 #endif

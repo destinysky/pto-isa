@@ -12,7 +12,6 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
 ## 简介
 
 远程写操作：将本地数据写入远端NPU的内存。数据通过UB Tile作为中间暂存缓冲区进行传输。
@@ -58,6 +57,15 @@ template <typename GlobalDstData, typename GlobalSrcData, typename TileData, typ
 PTO_INST RecordEvent TPUT(GlobalDstData &dstGlobalData, GlobalSrcData &srcGlobalData,
                           TileData &stagingTileData, AtomicType atomicType, WaitEvents&... events);
 ```
+
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Dst, typename Src, typename... Events>
+PTO_INST RecordEvent TPUT(Dst& dst, Src& src, CcuExecContext& ctx, uint32_t peer, Events&... events);
+```
+
+A5 上用 `TPUT<CollEngine::CCU>` 将本卡 `src` 写到 `peer` 的 `dst`，完成后返回，失败时触发设备错误。见 [CCU 传输要求](TPUT_ASYNC.md#ccu)。
 
 ## 约束
 

@@ -18,7 +18,7 @@
 Gather operation: the calling NPU (root) collects data from all ranks in the parallel group and concatenates the results along **DIM_3** (row dimension) into a local output buffer.
 
 
-Only the root needs to execute `TGATHER`. Non-root ranks only need to ensure their source buffers are ready and remain valid for the duration of the operation. Calling `TGATHER` on non-root ranks is undefined behavior.
+With `CollEngine::AIV`, only the root calls `TGATHER`; non-root ranks make their source buffers ready and keep them valid throughout the operation.
 
 **Large Tile Support**: When the GlobalTensor exceeds the UB tile capacity in rows and/or columns, the transfer is automatically chunked via 2D sliding — the same mechanism used by other PTO-COMM instructions.
 
@@ -43,7 +43,7 @@ Lowering introduces UB staging tile(s) for the GM→UB→GM data path; the C++ i
 
 - `engine`:
     - `CollEngine::AIV` (default)
-    - `CollEngine::CCU` (Ascend950, NPU_ARCH 3510 only)
+    - `CollEngine::CCU` (Ascend950 hardware, NPU_ARCH 3510; also supported in CPU_SIM)
 
 ## C++ Intrinsic
 
@@ -63,13 +63,21 @@ PTO_INST RecordEvent TGATHER(ParallelGroupType &parallelGroup, GlobalDstData &ds
                              TileData &pingTile, TileData &pongTile, Args&... args);
 ```
 
-When `engine == CollEngine::CCU`, the first variadic argument must be a `CcuTriggerContext` containing the CKE slot VA and gate mask. The AIV kernel triggers the CKE gate; the actual gather data path runs on the CCU engine.
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent TGATHER(
+    ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, CcuExecContext& ctx, Events&... events);
+```
+
+Use `<CollEngine::CCU>` with `CcuExecContext` for the asynchronous A5 overload. Register `ccu::CcuGatherKernel<Root>` on the host. The output group holds the destination slices on the root, ordered by rank. Tile overloads take `CcuTriggerContext` as the first variadic argument. See [A5 CCU setup](TREDUCE.md#a5-ccu).
 
 ## Constraints
 
 - **CPU_SIM engine support**:
     - `CollEngine::AIV` is supported by the CPU implementation.
-    - CPU_SIM has no functional `CollEngine::CCU` path. Its deferred-fail overload rejects unsupported CCU calls at compile time; use the A5 NPU backend.
+    - With `CollEngine::CCU`, `HostManaged` uses pre-filled inputs and only the root calls. With `AivStored`, all ranks publish once, and the last publisher completes the gather into the root's destination. This applies to both buffering overloads; see the [CPU_SIM guide](../../coding/cpu_sim.md) for group and buffer lifetime requirements.
 - **Type constraints**:
     - `ParallelGroup::value_type::RawDType` must equal `GlobalDstData::RawDType`.
     - `TileData::DType` must equal `GlobalDstData::RawDType`.
@@ -79,13 +87,11 @@ When `engine == CollEngine::CCU`, the first variadic argument must be a `CcuTrig
     - `stagingTileData` (or `pingTile` / `pongTile`) must be pre-allocated in UB.
 - **ParallelGroup constraints**:
     - `parallelGroup.tensors[r]` must refer to rank `r`'s source buffer (remote GM as seen by the root).
-    - `parallelGroup.GetRootIdx()` identifies the calling NPU as the gather root.
+    - `parallelGroup.GetRootIdx()` identifies the gather root.
     - All source tensors are assumed to have the same shape and strides; behavior is undefined if they differ.
 - **Chunked mode constraints** (when source data exceeds a single UB tile):
     - If `TileData` has static `ValidRow`, `GetShape(DIM_3)` of each rank's source must be divisible by `ValidRow`. Use a Tile with `DYNAMIC` ValidRow for partial row support.
     - If `TileData` has static `ValidCol`, `GetShape(DIM_4)` must be divisible by `ValidCol`. Use a Tile with `DYNAMIC` ValidCol for partial column support.
-
-> **CCU path**: Unlike the AIV path where only root calls `TGATHER`, the CCU path requires all ranks to register and launch the CCU kernel via host-side `HcclCcuKernelRegister` / `HcclCcuKernelLaunch`. See `tests/npu/a5/comm/st/testcase/tgather_ccu/` for a complete example.
 
 ## Examples
 

@@ -77,8 +77,8 @@ public:
             if (report.status != RdmaInitStatus::Ready) {
                 continue;
             }
-            if (peer.version != 1 || peer.rank != rank || peer.ranks != ranks_ || peer.qpNum != peers_[0].qpNum ||
-                peer.port != peers_[0].port || peer.bytes != peers_[0].bytes) {
+            if (peer.version != peers_[0].version || peer.rank != rank || peer.ranks != ranks_ ||
+                peer.qpNum != peers_[0].qpNum || peer.port != peers_[0].port || peer.bytes != peers_[0].bytes) {
                 report = {RdmaInitStatus::InvalidConfig, static_cast<int32_t>(rank)};
             } else if (peer.status != RdmaInitStatus::Ready) {
                 report = {peer.status, static_cast<int32_t>(rank)};
@@ -97,15 +97,19 @@ public:
             aclrtGetPhyDevIdByLogicDevId(logical, &physical) != ACL_SUCCESS || physical < 0) {
             return RdmaInitStatus::Unavailable;
         }
-        rdev address{};
+        rdma::in_die::rdev address{};
         address.phyId = static_cast<uint32_t>(physical);
         if (!config.localIp.empty() && !rdma::in_die::ParseAddress(config.localIp, address)) {
             return RdmaInitStatus::InvalidConfig;
         }
         bool cleanupFailed = false;
-        device_ = rdma::in_die::AcquireDevice(address, &cleanupFailed, borrowService);
+        device_ = rdma::in_die::AcquireDevice(
+            address, &cleanupFailed, borrowService, config.submitter == RdmaSubmitter::Host);
         if (device_ == nullptr) {
             return cleanupFailed ? RdmaInitStatus::CleanupFailed : RdmaInitStatus::Unavailable;
+        }
+        if (config.submitter == RdmaSubmitter::Host && !rdma::in_die::HostQueues::Available(device_->handle)) {
+            return RdmaInitStatus::Unavailable;
         }
         local.phyId = device_->address.phyId;
         local.family = device_->address.family;

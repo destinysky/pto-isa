@@ -48,6 +48,13 @@ __tf__ PTO_INTERNAL void TInsertAccToVec(
     uint16_t validCol, uint16_t indexRow, uint16_t indexCol)
 {
     using dstType = typename DstTileData::DType;
+    if constexpr (mode == AccToVecMode::DualModeSplitM || mode == AccToVecMode::DualModeSplitN) {
+        static_assert(QuantPre == QuantMode_t::NoQuant, "TInsert L0C->UB: Quant is not support in dual Dst Mode.");
+        static_assert(reluMode == ReluPreMode::NoRelu, "TInsert L0C->UB: ReluPre is not support in dual Dst Mode.");
+        static_assert(
+            !(!DstTileData::isRowMajor && DstTileData::SFractal == SLayout::NoneBox),
+            "TInsert L0C->UB: NZ2DN is not support in dual Dst Mode.");
+    }
     constexpr bool subBlockId = (mode == AccToVecMode::SingleModeVec1);
     constexpr uint8_t dualDstCtl = GetDualDstCtl<DstTileData, SrcTileData, mode, QuantPre>();
     constexpr bool enableNz2Nd = (DstTileData::isRowMajor && DstTileData::SFractal == SLayout::NoneBox);
@@ -187,12 +194,12 @@ __tf__ PTO_INTERNAL void TInsertAccToVec(
         "TINSERT ConvTile dstStride * sizeof(dstType) must be a non-zero multiple of 32 bytes. dstStride=%u, "
         "typeSize=%lu.",
         dstStride, static_cast<unsigned long>(sizeof(dstType)));
-    validCol = (validCol + c0Size - 1) / c0Size * c0Size;
     SetLoop3Para();
     constexpr uint64_t channelPara = static_cast<uint64_t>(1) << 48;
     set_channel_para(channelPara);
 
     uint32_t srcStride = GetTmovAccSrcStride<SrcTileData>(validRow);
+    validRow = (validRow + c0Size - 1) / c0Size * c0Size;
     uint32_t dstOffset = static_cast<uint32_t>(indexCol) * dstStride + indexRow;
     __ubuf__ dstType* dstAddr = (__ubuf__ dstType*)__cce_get_tile_ptr(dst) + dstOffset;
     __cc__ typename SrcTileData::DType* srcData = (__cc__ typename SrcTileData::DType*)__cce_get_tile_ptr(src);

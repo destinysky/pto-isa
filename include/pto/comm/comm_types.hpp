@@ -161,7 +161,7 @@ enum class CcuInputSource : uint8_t {
 
 // ============================================================================
 // CcuTriggerContext: Opaque context passed from host to AIV kernel for CCU path.
-// Host fills it from ccu::TryGet() + rtGetDevResAddress() before kernel launch.
+// Populate the gate address and mask from the descriptor returned by LaunchCcu.
 //
 // `selfIdx` and `inputSource` are only consulted by the CCU IMPL when
 // `inputSource == AivStored`; HostManaged callers may leave them at default.
@@ -221,6 +221,9 @@ struct AsyncEvent {
     uint16_t urmaJettyBase{0};
     uint16_t urmaJettyCount{0};
     bool postFailed{false};
+    uint8_t urmaActiveSlotMask{0};
+    // A selected jetty exposes every CQE in (begin, target], including sequence wrap.
+    uint32_t urmaBeginCqePerJetty[urma::kUrmaMaxJettiesPerCore]{};
 
     AICORE constexpr AsyncEvent() = default;
     AICORE constexpr AsyncEvent(uint64_t h, DmaEngine e, uint32_t targetCqe = 0U)

@@ -457,7 +457,7 @@ private:
         elemCount = 1;
         for (int64_t dim : shape) {
             if (dim <= 0) {
-                PTO_HOST_LOG_ERROR("SDMA", "CalculateElementCount invalid dim: " << dim);
+                PTO_HOST_LOG_ERROR("SDMA", "CalculateElementCount invalid dim=" << dim << ", expected dim > 0");
                 return false;
             }
             const uint64_t uDim = static_cast<uint64_t>(dim);
@@ -581,7 +581,9 @@ private:
         }
 
         if (aclnnWsSize > workspaceBytes_ - detail::kSdmaScratchOffset) {
-            PTO_HOST_LOG_ERROR("SDMA", "aclnn scratch size exceeds the available workspace capacity");
+            PTO_HOST_LOG_ERROR(
+                "SDMA", "aclnn scratch size=" << aclnnWsSize << " bytes exceeds workspace capacity="
+                                              << (workspaceBytes_ - detail::kSdmaScratchOffset) << " bytes");
             (void)DestroyQueryExecutor(executor);
             inputGuard.Release();
             outputGuard.Release();
@@ -618,10 +620,7 @@ private:
             return false;
         }
 
-        aclrtStreamAttrValue value;
-        value.failureMode = 1;
-        aclrtSetStreamAttribute(aicpuStream, ACL_STREAM_ATTR_FAILURE_MODE, &value);
-
+        // STOP_ON_FAILURE would also change the failure policy of unrelated streams in this context.
         bool ok = ExecuteAicpuQuery(aicpuStream, streamsAddr, workspaceAddr);
         aclrtDestroyStream(aicpuStream);
 

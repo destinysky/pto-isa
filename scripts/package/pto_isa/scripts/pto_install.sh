@@ -9,6 +9,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # --------------------------------------------------------------------------------
 
+set -e
+
 PARAM_INVALID="0x0002"
 INSTALL_FAILED="0x0000"
 INSTALL_FAILED_DES="Update successfully."

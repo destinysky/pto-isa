@@ -12,12 +12,11 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
 ## 简介
 
 Reduce操作：从多个远端NPU收集数据并在本地执行逐元素归约。
 
-只有根节点需要执行 `TREDUCE`。非根节点只需确保在操作期间其源缓冲区已就绪且保持有效。在非根节点上调用 `TREDUCE` 属于未定义行为。
+使用 `CollEngine::AIV` 时，只有根节点调用 `TREDUCE`；非根节点须确保源缓冲区已就绪，并在操作期间保持有效。
 
 **大Tile支持**：当GlobalTensor在行和/或列方向超出UB Tile容量时，归约操作将通过二维滑动自动分块。
 
@@ -33,7 +32,7 @@ $$\mathrm{dst}^{\mathrm{local}}_{i,j} = \bigoplus_{r=0}^{N-1} \mathrm{src}^{(r)}
 
 - `engine`：
     - `CollEngine::AIV`（默认）
-    - `CollEngine::CCU`（Ascend 950PR/Ascend 950DT，仅NPU_ARCH 3510）
+    - `CollEngine::CCU`（Ascend 950PR/Ascend 950DT 硬件，NPU_ARCH 3510；CPU_SIM 也支持）
 
 ## C++内建接口
 
@@ -54,9 +53,19 @@ PTO_INST RecordEvent TREDUCE(ParallelGroupType &parallelGroup, GlobalDstData &ds
                               ReduceOp op, Args&... args);
 ```
 
-当 `engine == CollEngine::CCU` 时，可变参数的第一个参数必须是包含CKE slot虚拟地址和gate mask的 `CcuTriggerContext`。AIV kernel触发CKE gate，实际的reduce数据路径在CCU引擎上执行。
+### CCU
+
+```cpp
+template <CollEngine Engine, typename Gm, typename... Events>
+PTO_INST CcuEvent TREDUCE(
+    ParallelGroup<Gm>& input, ParallelGroup<Gm>& output, ReduceOp op, CcuExecContext& ctx, Events&... events);
+```
+
+A5 异步重载使用 `<CollEngine::CCU>` 和 `CcuExecContext`，Host 注册 `ccu::CcuReduceKernel<HCCL_REDUCE_SUM, Root>`。带 Tile 的重载将 `CcuTriggerContext` 作为首个可变参数。见 [A5 CCU 用法](#a5-ccu)。
 
 ## 约束
+
+- **CPU_SIM 引擎支持**：使用 `CollEngine::CCU` 时，`HostManaged` 由调用方预填充输入，仅根节点调用；`AivStored` 由各 rank 各发布一次输入，最后发布的 rank 完成归约，将结果写入根节点的目标缓冲区。两种缓冲重载均适用；并行组和缓冲区的生命周期要求见 [CPU_SIM 指南](../../coding/cpu_sim.md)。
 
 - **类型约束**：
     - `ParallelGroup::value_type::RawDType` 必须等于 `GlobalDstData::RawDType`。
@@ -66,15 +75,23 @@ PTO_INST RecordEvent TREDUCE(ParallelGroupType &parallelGroup, GlobalDstData &ds
     - `accTileData`、`recvTileData`（或 `accTileData`、`pingTileData`、`pongTileData`）必须为预先分配的UB Tile。
 - **ParallelGroup约束**：
     - `parallelGroup.tensors[r]` 必须指向rank `r` 的源缓冲区（从根节点视角看到的远端GM）。
-    - `parallelGroup.GetRootIdx()` 标识调用方NPU为reduce根节点。
+    - `parallelGroup.GetRootIdx()` 标识归约的根节点。
     - 所有源tensor假定具有相同的形状和步幅。
 - **分块模式约束**（数据超出单个UB Tile时）：
     - 若 `TileData` 具有静态 `ValidRow`，则 `GetShape(DIM_3)` 必须能被 `ValidRow` 整除。如需支持不足一行的情况，请使用 `DYNAMIC` ValidRow的Tile。
     - 若 `TileData` 具有静态 `ValidCol`，则 `GetShape(DIM_4)` 必须能被 `ValidCol` 整除。如需支持不足一列的情况，请使用 `DYNAMIC` ValidCol的Tile。
 
-> **CCU路径**：与AIV路径（仅根节点调用 `TREDUCE`）不同，CCU路径要求所有rank通过宿主侧 `HcclCcuKernelRegister` / `HcclCcuKernelLaunch` 注册并启动CCU kernel。完整示例参见 `tests/npu/a5/comm/st/testcase/treduce_ccu/`。
-
 ## 示例
+
+### A5 CCU
+
+Host 启动后，把 `mission.Context()` 作为 `ctx` 传给 AIV。
+
+```cpp
+auto event = TREDUCE<CollEngine::CCU>(input, output, ReduceOp::Sum, ctx);
+```
+
+各 rank 按相同顺序调用，`workItemCount` 为每个 rank 的调用次数。Host 用法见 [A5 CCU 用例](../../../../tests/npu/a5/comm/st/testcase/treduce_ccu/)。
 
 ### 基础求和归约
 

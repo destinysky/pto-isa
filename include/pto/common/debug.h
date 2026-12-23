@@ -16,21 +16,38 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef PTO_DEBUG_H
 #define PTO_DEBUG_H
 
-#define DEBUG_CHECK(condition, message, ...)                                             \
-    do {                                                                                 \
-        if (!(condition)) {                                                              \
-            cce::printf(                                                                 \
-                "[PTO][ASSERT] Assertion failed.\n"                                      \
-                "  Condition: %s\n"                                                      \
-                "  Location: %s:%d\n"                                                    \
-                "  Values: " message "\n"                                                \
-                "  Hint: see docs/en/coding/debug.md (Fix recipes + assertion index)\n", \
-                #condition, __FILE__, __LINE__, ##__VA_ARGS__);                          \
-            trap();                                                                      \
-        }                                                                                \
+#define DEBUG_CHECK(condition, message, ...)                                           \
+    do {                                                                               \
+        if (!(condition)) {                                                            \
+            cce::printf(                                                               \
+                "[PTO][ASSERT] Assertion failed. "                                     \
+                "Condition: %s. "                                                      \
+                "Location: %s:%d. "                                                    \
+                "Values: " message " "                                                 \
+                "Hint: see docs/en/coding/debug.md (Fix recipes + assertion index)\n", \
+                #condition, __FILE__, __LINE__, ##__VA_ARGS__);                        \
+            trap();                                                                    \
+        }                                                                              \
     } while (0)
 
-#ifdef _DEBUG
+#if defined(_DEBUG) && defined(PTO_RDMA_BACKEND_IN_DIE_SUPPORTED)
+#include "pto/common/type.hpp"
+#endif
+#if defined(_DEBUG) && defined(PTO_RDMA_NATIVE_HOST)
+#include <cstdio>
+#include <cstdlib>
+#define PTO_ASSERT(condition, message, ...)                                 \
+    do {                                                                    \
+        if (!(condition)) {                                                 \
+            std::fprintf(                                                   \
+                stderr,                                                     \
+                "[PTO][CA] " message " Condition: %s. "                     \
+                "Hint: see docs/en/coding/debug.md and search for %s:%d\n", \
+                ##__VA_ARGS__, #condition, __FILE__, __LINE__);             \
+            std::abort();                                                   \
+        }                                                                   \
+    } while (0)
+#elif defined(_DEBUG)
 #define PTO_ASSERT(condition, message, ...) DEBUG_CHECK(condition, message, ##__VA_ARGS__)
 #else
 #define PTO_ASSERT(condition, ...) ((void)0)

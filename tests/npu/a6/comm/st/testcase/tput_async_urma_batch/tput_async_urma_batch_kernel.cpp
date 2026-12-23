@@ -178,7 +178,7 @@ __global__ AICORE void TPutAsyncUrmaBatchConsumeKernel(
             return;
         }
         session.batchSize = 3U;
-        if (jettyIndex >= session.qpCount) {
+        if (jettyIndex >= session.cfg.urma.qpCount) {
             status[0] = 0U;
             return;
         }
@@ -204,6 +204,7 @@ __global__ AICORE void TPutAsyncUrmaBatchConsumeKernel(
         const uint64_t peerBase = pto::comm::urma::UrmaPeerMrBaseAddr(urmaWorkspace, kTargetPeer);
         __gm__ int32_t* remoteRecv = reinterpret_cast<__gm__ int32_t*>(peerBase + kDataOffset) + totalElements;
         uint32_t producerStatus = 3U;
+        pto::comm::AsyncEvent autoBatchEvent;
         pto::comm::AsyncEvent lastBatchEvent;
         uint32_t prefixTargetBb = 0U;
         uint32_t prefixTargetCqe = 0U;
@@ -218,9 +219,9 @@ __global__ AICORE void TPutAsyncUrmaBatchConsumeKernel(
             pto::comm::AsyncEvent prefixEvent = pto::comm::TPUT_ASYNC_NOTIFY<pto::comm::DmaEngine::URMA>(
                 prefixDst, prefixSrc, prefixSignal, 1, pto::comm::NotifyOp::AtomicAdd, session, kTargetPeer);
             prefixTargetBb = startBb + 3U;
-            prefixTargetCqe = startCqe + 2U;
+            prefixTargetCqe = startCqe + 1U;
             if (!prefixEvent.valid() || static_cast<uint32_t>(prefixEvent.handle) != prefixTargetBb ||
-                prefixEvent.urmaTargetCqe != prefixTargetCqe) {
+                prefixEvent.urmaTargetCqePerJetty[jettyIndex] != prefixTargetCqe) {
                 status[0] = 0U;
                 return;
             }
@@ -235,6 +236,9 @@ __global__ AICORE void TPutAsyncUrmaBatchConsumeKernel(
                                          pto::comm::AsyncSubmitMode::DEFER;
                 lastBatchEvent =
                     pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(recvGlobal, sendGlobal, session, kTargetPeer);
+                if (operation + 1U == session.batchSize) {
+                    autoBatchEvent = lastBatchEvent;
+                }
                 if (oldNotifyPrefix && round == 0U && operation == 0U &&
                     (lastBatchEvent.urmaTargetBbPerJetty[0] != prefixTargetBb + 1U ||
                      lastBatchEvent.urmaTargetCqePerJetty[0] != prefixTargetCqe + 1U)) {
@@ -242,7 +246,7 @@ __global__ AICORE void TPutAsyncUrmaBatchConsumeKernel(
                     return;
                 }
             }
-            if (!lastBatchEvent.valid() || lastBatchEvent.urmaJettyCount != session.qpCount ||
+            if (!lastBatchEvent.valid() || lastBatchEvent.urmaJettyCount != session.cfg.urma.qpCount ||
                 lastBatchEvent.urmaJettyBase != session.qpIdxBase) {
                 producerStatus = 0U;
                 break;
@@ -255,7 +259,8 @@ __global__ AICORE void TPutAsyncUrmaBatchConsumeKernel(
                 break;
             }
         }
-        if (producerStatus != 0U && !lastBatchEvent.Wait(session)) {
+        if (producerStatus != 0U &&
+            ((autoBatchEvent.valid() && !autoBatchEvent.Wait(session)) || !lastBatchEvent.Wait(session))) {
             producerStatus = 0U;
         }
         if (producerStatus != 0U && verifyJettySelection &&
@@ -337,7 +342,7 @@ __global__ AICORE void TPutAsyncUrmaBatchPolicyKernel(
 
             pto::comm::AsyncSession session;
             if (!pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>(urmaWorkspace, session) ||
-                session.qpCount < kSelectedJettiesPerCore) {
+                session.cfg.urma.qpCount < kSelectedJettiesPerCore) {
                 status[0] = 0U;
                 return;
             }
@@ -396,7 +401,8 @@ __global__ AICORE void TPutAsyncUrmaBatchPolicyKernel(
                 session.batchSize = 1U;
                 session.submitMode = pto::comm::AsyncSubmitMode::DEFER;
                 event = pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(dst, src, session, kTargetPeer);
-                if (session.urmaRuntimeCtx.batchStagedWqeCount != 0U) {
+                if (session.rt.urma.batchStagedWqeCount != 0U || session.rt.urma.nextWqeSeq == 0U ||
+                    session.rt.urma.pendingStateMask != 0U) {
                     status[0] = 0U;
                     return;
                 }
@@ -459,6 +465,8 @@ __global__ AICORE void TPutAsyncUrmaBatchPolicyKernel(
                     BatchGlobal getDst;
                     MakeUrmaPolicyGlobal(remoteSend + offset, kPolicyElementsPerOperation, getShape, getStride, getSrc);
                     MakeUrmaPolicyGlobal(recv + offset, kPolicyElementsPerOperation, getShape, getStride, getDst);
+                    // This immediate GET also publishes the preceding deferred PUT.
+                    session.submitMode = pto::comm::AsyncSubmitMode::IMMEDIATE;
                     event = pto::comm::TGET_ASYNC<pto::comm::DmaEngine::URMA>(getDst, getSrc, session, kTargetPeer);
                 } else if (scenario == 5U) {
                     BatchShape notifyShape;
@@ -582,7 +590,7 @@ __global__ AICORE void TPutAsyncUrmaLargeMultiWqeKernel(
 
     pto::comm::AsyncSession session;
     if (!pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>(urmaWorkspace, session) ||
-        session.qpCount < kSelectedJettiesPerCore) {
+        session.cfg.urma.qpCount < kSelectedJettiesPerCore) {
         status[0] = 0U;
         return;
     }
@@ -606,7 +614,7 @@ __global__ AICORE void TPutAsyncUrmaLargeMultiWqeKernel(
     session.submitMode = pto::comm::AsyncSubmitMode::DEFER_AND_SUBMIT;
     const pto::comm::AsyncEvent event =
         pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(dst, src, session, kTargetPeer);
-    if (!event.valid() || event.urmaJettyCount != session.qpCount || !event.Wait(session)) {
+    if (!event.valid() || event.urmaJettyCount != session.cfg.urma.qpCount || !event.Wait(session)) {
         status[0] = 0U;
         return;
     }
@@ -881,7 +889,7 @@ bool RunTPutAsyncUrmaBatchConsumeRank(
             aclrtMemset(deviceSignal, sizeof(signalValue), 0, sizeof(signalValue)) == ACL_SUCCESS &&
             aclrtMemset(deviceStatus, sizeof(uint32_t), 0, sizeof(uint32_t)) == ACL_SUCCESS;
     }
-    if (!setupOk) {
+    if (!AllRanksReady(setupOk, rankId, nRanks)) {
         if (deviceConsumed != nullptr) {
             (void)aclrtFree(deviceConsumed);
         }

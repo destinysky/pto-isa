@@ -9,6 +9,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # --------------------------------------------------------------------------------
 
+set -e
+
 OPERATE_FAILED="0x0001"
 PARAM_INVALID="0x0002"
 PARAM_INVALID_DES="Invalid input parameter."
@@ -158,7 +160,7 @@ get_installed_param() {
 }
 
 remove_module() {
-  chmod u+w ${TARGET_MOULDE_DIR}/scene.info
+  chmod u+w "${TARGET_MOULDE_DIR}/scene.info" 2>/dev/null || true
 
   logandprint "[INFO]: Delete the installed pto source files in (${TARGET_VERSION_DIR})."
 

@@ -12,7 +12,6 @@
 - Atlas A2系列产品：支持
 <!-- end id3 -->
 
-
 ## 指令示意图
 
 ![TREMS tile operation](../../figures/isa/TREMS.svg)
@@ -48,6 +47,41 @@ PTO_INST RecordEvent TREMS(TileDataDst &dst, TileDataSrc &src, typename TileData
 * `RemSAlgorithm::DEFAULT`：普通算法，速度快但精度较低。
 * `RemSAlgorithm::HIGH_PRECISION`：高精度算法，速度较慢，仅支持`float`类型。
 
+## 默认算法（A5）
+
+`RemSAlgorithm::DEFAULT` 对标量的处理与 TREM 对张量除数的处理完全相同：在 `float` 中计算商并向下取整，再用一次融合操作形成残差 $x - \lfloor x / s \rfloor \cdot s$；残差与标量符号相反时加回一个除数。`half` 操作数扩展为 `float`。记 $q = |\mathrm{src} / \mathrm{scalar}|$：
+
+| 元素类型 | 商的范围 | 结果 |
+|---|---|---|
+| `half` | 任意 | 精确：两个 `half` 值的精确余数可由 `half` 表示，不做任何舍入 |
+| `float` | $q < 2^{24}$，`scalar` 为正规数 | 正确舍入的向下取整余数 |
+| `float` | $q \ge 2^{24}$ | 不精确：`float` 的商已不含小数位，余数只能解析到 `src` 最低位的精度；结果常常为 0，否则是最低位的整数倍，并且未必落在 $[0, \lvert s \rvert)$ 内 |
+| 整数类型 | 任意 | 精确 |
+
+“正确舍入”指精确余数按就近偶数舍入。
+
+默认算法在 A5 上的特殊值：
+
+| x | scalar | `half` | `float` |
+|---|---|---|---|
+| $\pm\infty$ | 有限值 | NaN | NaN |
+| 有限值 | $\pm\infty$ | x 与标量同号时为 x，否则为符号同标量的无穷 | NaN |
+| $\pm 0$ | 有限值，$\mathrm{scalar} \ne 0$ | $+0$ | 0，符号未作规定 |
+| 标量的精确倍数 | $\mathrm{scalar} \ne 0$ | $+0$ | $+0$ |
+| 任意 | $\pm 0$ | NaN | NaN |
+| NaN | 任意 | NaN | NaN |
+| 任意 | NaN | NaN | NaN |
+
+默认算法在 A5 上的限制：
+
+- `float`，次正规标量（$0 < |\mathrm{scalar}| < 2^{-126}$）：结果为 NaN。
+- `float`，无穷标量：结果为 NaN。向下取整余数在 x 与标量同号时为 x，否则为符号同标量的无穷。
+- `float`，$q \ge 2^{24}$：结果不精确。加回一个除数仅在 $2^{24}$ 以下执行，因此结果还可能带有错误的符号。
+- 结果为零时给出 `+0`，而 NumPy 给出带除数符号的零。
+- NaN 结果的载荷未作规定。
+
+`RemSAlgorithm::HIGH_PRECISION` 覆盖 $2^{24}$ 及以上的商和无穷除数，并对次正规除数乘以 $2^{24}$ 进行提升；其除数域见 [TREM 高精度算法](TREM.md#高精度算法trem)。
+
 ## 高精度算法
 
 高精度模式计算同样的向下取整求余，但把结果解析到完整 `float32` 精度，而不是在 $|x/s| > 2^{24}$ 后退化（默认路径的一次成形乘积 $q \cdot s$ 在 $x$ 的量级上舍入，随后的减法灾难性抵消，只剩 $\pm(1\ldots 2)\,\mathrm{ulp}(x)$ —— 在 `FLT_MAX` 边界附近甚至翻转为 $\pm\infty$）。特殊值遵循 IEEE 语义（即 numpy 的 `x % s`）：
@@ -55,7 +89,7 @@ PTO_INST RecordEvent TREMS(TileDataDst &dst, TileDataSrc &src, typename TileData
 | x | s | 结果 |
 |---|---|------|
 | $\pm\infty$ | 有限值 | NaN |
-| 有限值 | $\pm\infty$ | x（若 x 也是 $\pm\infty$ 则为 NaN） |
+| 有限值 | $\pm\infty$ | x 与 s 同号时为 x，否则为符号同 s 的无穷 |
 | $\pm 0$ | $s \ne 0$ | $\pm 0$（保留 x 的符号） |
 | NaN | 任意 | NaN |
 
@@ -117,7 +151,7 @@ post:      对每一行: HpPostS
 | `cmpMask` | `[128C, +maskF)` | 打包比较位掩码，从 `vcmp` 直到消费它的 `vsel` |
 | `addrBuf` | `+8` | `cmpMask` 的完整 64 位地址，伴随每次 `set_cmpmask` |
 | `state` | `+64`，仅 $C = 1$ | 逐向量回退跨 11 次迭代的状态 |
-| `comp` | `+640\,\min(C,8)$ | 末次迭代的补偿减法（`HpFusedSub`），按 $\min(C,8)$ 个向量分批：8 位 Veltkamp 拆分、三个 8 位商数字、六个精确部分积与 $k \cdot b$ 的 TwoSum 重组 |
+| `comp` | `+640\,\min(C,8)` | 末次迭代的补偿减法（`HpFusedSub`），按 $\min(C,8)$ 个向量分批：8 位 Veltkamp 拆分、三个 8 位商数字、六个精确部分积与 $k \cdot b$ 的 TwoSum 重组 |
 
 商/临时量共用是安全的：`k` 在读取它的 `vmul` 处即死亡，后处理的探测值在被 `vcmp` 消费后才被候选覆盖 —— 每次交接都以 `pipe_barrier` 分隔（原地 `dst == src0` 操作是 A2/A3 的既有习惯）。staged 路径的状态在 `dst` 中，`state` 绝不随 $C$ 增长。
 
@@ -170,6 +204,7 @@ $$
 TREM（$W \lesssim 14400/(R+1)$）：相同行数下最大 W 分别为 7296 / 4864 / 3648 / 2880 / 1792 / 1600 / 1088 / 832 / 448；单行合法最大宽度为 `[1, 7296]`（196544 B）。
 
 切分设计清单：
+
 - 先定工作宽度 $N$ —— 它单独决定 tmp 大小；行数再由 $M \le (196608 - 4\,\mathit{tmpCols}(N))\,/\,(4N \cdot n_{\text{tiles}})$ 约束。
 - 若需要 staged 路径：$C \le 255$ 且 $M \cdot C \ge 48$。
 - 超出预算的按列分块：每次调用处理一个 tile。
@@ -220,6 +255,7 @@ HIGH_PRECISION 路径需满足上文[高精度切分预算](#高精度切分预�
     - 两个Tile的静态有效边界都必须满足 `ValidRow <= Rows` 且 `ValidCol <= Cols`。
     - 运行时：`dst.GetValidRow() == src.GetValidRow()` 且 `dst.GetValidCol() == src.GetValidCol()`。
     - 注意：tmp参数在Ascend 950PR/Ascend 950DT上被接受但不进行验证或使用。
+    - `float` 的限制见[默认算法（A5）](#默认算法a5)。
 - **除零**:
     - 在Ascend 950PR/Ascend 950DT上，`int64_t` 和 `uint64_t` 在 `scalar` 为零时分别返回 `-1` 和 `UINT64_MAX`（64 位全为 1）。
     - 行为由目标定义；CPU模拟器在调试构建中会断言。
